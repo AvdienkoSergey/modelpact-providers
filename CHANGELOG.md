@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.2.2](https://github.com/AvdienkoSergey/modelpact-providers/compare/v1.2.1...v1.2.2) (2026-12-06)
+
+
+### Build System
+
+* **deps-dev:** bump brace-expansion from 5.0.9 to 5.1.2 ([#20](https://github.com/AvdienkoSergey/modelpact-providers/issues/20)) ([3312cf5](https://github.com/AvdienkoSergey/modelpact-providers/commit/3312cf5c1c4011037c2afb1936ea7543b0907d12))
+* **deps-dev:** bump cross-spawn from 7.0.6 to 7.1.2 ([09f9a16](https://github.com/AvdienkoSergey/modelpact-providers/commit/09f9a165f927f5de293b9fe8fcce102168ded5be))
+* **deps-dev:** bump cross-spawn from 7.0.6 to 7.1.2 ([ae8fd9f](https://github.com/AvdienkoSergey/modelpact-providers/commit/ae8fd9fe0b093d8c4c5c07d845d63446377bf91c))
+* **deps:** bump minimatch, eslint and typescript-eslint ([#22](https://github.com/AvdienkoSergey/modelpact-providers/issues/22)) ([65d1912](https://github.com/AvdienkoSergey/modelpact-providers/commit/65d1912eacc2de9e52a4ad98bd1cecb9b8b21b37))
+* **deps:** bump the dev-dependencies group across 1 directory with 16 updates ([9784625](https://github.com/AvdienkoSergey/modelpact-providers/commit/97846259afb5f64604fe0a71dcd3c4496e24bac8))
+* **deps:** bump the dev-dependencies group across 1 directory with 16 updates ([1f5017d](https://github.com/AvdienkoSergey/modelpact-providers/commit/1f5017d11a9ade32e8038c829d0ccd64c93a3f42))
+* **deps:** regenerate @types/dom-chromium-ai patch for 0.0.18 ([0fee963](https://github.com/AvdienkoSergey/modelpact-providers/commit/0fee963064dc66b5b6c4ba0ffe909c0de9318e7c))
+
 ## [1.2.1](https://github.com/AvdienkoSergey/modelpact-providers/compare/v1.2.0...v1.2.1) (2026-12-06)
 
 
