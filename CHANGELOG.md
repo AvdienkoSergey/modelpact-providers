@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.2.1](https://github.com/AvdienkoSergey/modelpact-providers/compare/v1.2.0...v1.2.1) (2026-12-06)
+
+
+### CI
+
+* **deps:** bump actions/upload-artifact from 5 to 7 in the actions group ([768e230](https://github.com/AvdienkoSergey/modelpact-providers/commit/768e230a00410b278efe80f0be584d3a6dc00281))
+* **deps:** bump actions/upload-artifact from 5 to 7 in the actions group ([4f89220](https://github.com/AvdienkoSergey/modelpact-providers/commit/4f892200a2fdb39842899d1a988585f53d50d04b))
+
 ## [1.2.0](https://github.com/AvdienkoSergey/modelpact-providers/compare/v1.1.0...v1.2.0) (2026-09-05)
 
 
