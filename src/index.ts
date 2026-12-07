@@ -9,6 +9,11 @@
  * way `modelpact/testing` is separate for `vitest`.
  */
 
-export { makeOllamaProvider, type OllamaConfig } from "./ollama.js";
+export {
+  makeOllamaEmbeddingProvider,
+  makeOllamaProvider,
+  type OllamaConfig,
+  type OllamaEmbeddingConfig,
+} from "./ollama.js";
 export { makeOpenAiProvider, type OpenAiConfig } from "./openai.js";
 export { makePromptApiProvider } from "./prompt-api.js";
