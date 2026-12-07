@@ -363,6 +363,38 @@ describe("ollama without a daemon", () => {
     session.close();
   });
 
+  test("the session's instructions go out with the system role, first", async () => {
+    const sentBodies: unknown[] = [];
+    const provider = makeOllamaProvider({
+      model: MODEL,
+      host: HOST,
+      fetch: (input, init) => {
+        const url = toUrl(input);
+        if (url.includes("/api/tags"))
+          return Promise.resolve(makeTagsResponse(MODEL));
+        sentBodies.push(readSentBody(init));
+        return Promise.resolve(makeChatResponse("ok")(init));
+      },
+    });
+
+    const access = await provider.access();
+    if (access.kind !== "ready")
+      throw new Error(`expected ready, got ${access.kind}`);
+    const opened = await access.open({ system: "Count with the tools." });
+    if (!opened.ok) throw new Error(`open refused: ${opened.error.kind}`);
+    await opened.value.prompt("hello");
+    const body = sentBodies[0] as {
+      messages: { role: string; content: string }[];
+    };
+    // A system turn is what the daemon's renderers put where the model reads
+    // standing rules; as a user turn the rules read as one more request.
+    expect(body.messages).toEqual([
+      { role: "system", content: "Count with the tools." },
+      { role: "user", content: "hello" },
+    ]);
+    opened.value.close();
+  });
+
   test("a schema travels as `format`, which constrains decoding", async () => {
     const sentBodies: Record<string, unknown>[] = [];
     const provider = makeOllamaProvider({
