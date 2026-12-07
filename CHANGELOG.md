@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.3.0](https://github.com/AvdienkoSergey/modelpact-providers/compare/v1.2.3...v1.3.0) (2026-12-07)
+
+
+### Features
+
+* **ollama:** images, maxTokens and think per turn, a cut answer reported, and an embedder ([570df80](https://github.com/AvdienkoSergey/modelpact-providers/commit/570df801c0a81abb65fe8450cd6970c01965950b))
+* **ollama:** images, maxTokens and think per turn, a cut answer reported, and an embedder ([005c120](https://github.com/AvdienkoSergey/modelpact-providers/commit/005c120c2eea3340886570cbd59d7667e3e73595))
+
+
+### Build System
+
+* require modelpact 2.3, which carries images, turn options and embeddings ([c5481fd](https://github.com/AvdienkoSergey/modelpact-providers/commit/c5481fd49bbb885b895f7ad9c37670f6f557d667))
+
 ## [1.2.3](https://github.com/AvdienkoSergey/modelpact-providers/compare/v1.2.2...v1.2.3) (2026-12-07)
 
 
