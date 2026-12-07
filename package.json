@@ -63,7 +63,7 @@
     "prepublishOnly": "npm run build"
   },
   "peerDependencies": {
-    "modelpact": ">=2.2",
+    "modelpact": ">=2.3",
     "@mlc-ai/web-llm": ">=0.2"
   },
   "devDependencies": {
@@ -74,7 +74,7 @@
     "@types/node": "^26.4.1",
     "eslint": "^10.9.1",
     "eslint-config-prettier": "^10.1.8",
-    "modelpact": "^2.2.1",
+    "modelpact": "^2.3.0",
     "patch-package": "^8.0.1",
     "prettier": "^3.9.6",
     "typescript": "~6.0.3",
