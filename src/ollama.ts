@@ -235,9 +235,10 @@ interface OllamaToolCall {
   };
 }
 
-/** What `/api/chat` takes beyond the contract's two roles: a call the model made, and the answer to it. */
+/** What `/api/chat` takes beyond the contract's two roles: the session's instructions, a call the model made, and the answer to it. */
 type ChatMessage =
   | AiMessage
+  | { readonly role: "system"; readonly content: string }
   | {
       readonly role: "assistant";
       readonly content: string;
@@ -399,7 +400,7 @@ class OllamaModel implements ModelConnection {
     const conversation: ChatMessage[] = [...request.history, askedMessage];
     return this.#system === undefined
       ? conversation
-      : [{ role: "user", content: this.#system }, ...conversation];
+      : [{ role: "system", content: this.#system }, ...conversation];
   }
 
   async #chat(
