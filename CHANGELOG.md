@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.2.3](https://github.com/AvdienkoSergey/modelpact-providers/compare/v1.2.2...v1.2.3) (2026-12-07)
+
+
+### Bug Fixes
+
+* **ollama:** send the session's instructions with the system role ([8f692b7](https://github.com/AvdienkoSergey/modelpact-providers/commit/8f692b7e19077ba4d08cc063b3f16004f07c8274))
+* **ollama:** send the session's instructions with the system role ([81af5af](https://github.com/AvdienkoSergey/modelpact-providers/commit/81af5af0582f53ca4489dcc5154da509bb8995e3))
+
 ## [1.2.2](https://github.com/AvdienkoSergey/modelpact-providers/compare/v1.2.1...v1.2.2) (2026-12-06)
 
 
