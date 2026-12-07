@@ -8,9 +8,23 @@
 
 import { describe, expect, test, vi } from "vitest";
 
-import { makeOllamaProvider, type OllamaConfig } from "./ollama.js";
-import { CONTRACT_SCHEMA, describeContract } from "modelpact/testing";
-import { jsonSchema, type JsonSchema, type Tool } from "modelpact/backend";
+import {
+  makeOllamaEmbeddingProvider,
+  makeOllamaProvider,
+  type OllamaConfig,
+} from "./ollama.js";
+import {
+  CONTRACT_IMAGE,
+  CONTRACT_SCHEMA,
+  describeContract,
+  describeEmbeddingContract,
+} from "modelpact/testing";
+import {
+  jsonSchema,
+  type JsonSchema,
+  type SessionOptions,
+  type Tool,
+} from "modelpact/backend";
 
 const asSchema = (value: Record<string, unknown>): JsonSchema => {
   const schema = jsonSchema(value);
@@ -238,11 +252,12 @@ const makeStoppedAtWindowResponse =
 
 const mustOpenSession = async (
   provider: ReturnType<typeof makeStubbedProvider>,
+  options?: SessionOptions,
 ) => {
   const access = await provider.access();
   if (access.kind !== "ready")
     throw new Error(`expected ready, got ${access.kind}`);
-  const sessionResult = await access.open();
+  const sessionResult = await access.open(options);
   if (!sessionResult.ok)
     throw new Error(`open refused: ${sessionResult.error.kind}`);
   return sessionResult.value;
@@ -570,5 +585,273 @@ describe("ollama without a daemon", () => {
       tool_name: "openSafe",
     });
     session.close();
+  });
+});
+
+describe("ollama: images, limits and a cut answer", () => {
+  const PICTURE = { mimeType: "image/png", base64: "iVBORw0KGgo" };
+
+  const makeShowResponse =
+    (...capabilities: string[]) =>
+    (): Response =>
+      makeJsonResponse({ capabilities });
+
+  const openImageSession = async (
+    routes: Record<string, (init: RequestInit | undefined) => Response>,
+  ) => {
+    const provider = makeStubbedProvider({
+      "/api/tags": () => makeTagsResponse(MODEL),
+      "/api/show": makeShowResponse("completion", "vision"),
+      ...routes,
+    });
+    const access = await provider.access({ inputs: [{ type: "image" }] });
+    if (access.kind !== "ready")
+      throw new Error(`expected ready, got ${access.kind}`);
+    const sessionResult = await access.open();
+    if (!sessionResult.ok)
+      throw new Error(`open refused: ${sessionResult.error.kind}`);
+    return sessionResult.value;
+  };
+
+  test("images go out as base64 on their user turn, this one and earlier ones", async () => {
+    const sentBodies: Record<string, unknown>[] = [];
+    const session = await openImageSession({
+      "/api/chat": (init) => {
+        sentBodies.push(readSentBody(init));
+        return makeChatResponse("red")(init);
+      },
+    });
+    await session.prompt({ content: "Colour?", images: [PICTURE] });
+    await session.prompt("And the shape?");
+    expect(sentBodies[0]?.messages).toEqual([
+      { role: "user", content: "Colour?", images: [PICTURE.base64] },
+    ]);
+    // The picture is in the transcript, so the next turn sends it again.
+    expect(sentBodies[1]?.messages).toEqual([
+      { role: "user", content: "Colour?", images: [PICTURE.base64] },
+      { role: "assistant", content: "red" },
+      { role: "user", content: "And the shape?" },
+    ]);
+    session.close();
+  });
+
+  test("a model whose capabilities lack vision is refused images at access", async () => {
+    const provider = makeStubbedProvider({
+      "/api/tags": () => makeTagsResponse(MODEL),
+      "/api/show": makeShowResponse("completion", "tools"),
+    });
+    const access = await provider.access({ inputs: [{ type: "image" }] });
+    expect(access).toMatchObject({
+      kind: "unavailable",
+      reason: { kind: "unsupported-config", modalities: ["image"] },
+    });
+    // Text alone is still fine, and asks nothing of `/api/show`.
+    expect((await provider.access()).kind).toBe("ready");
+  });
+
+  test("maxTokens travels as num_predict and reasoning as think, only when asked", async () => {
+    const sentBodies: Record<string, unknown>[] = [];
+    const session = await mustOpenSession(
+      makeStubbedProvider({
+        "/api/tags": () => makeTagsResponse(MODEL),
+        "/api/chat": (init) => {
+          sentBodies.push(readSentBody(init));
+          return makeChatResponse("ok")(init);
+        },
+      }),
+    );
+    await session.prompt("one", { maxTokens: 512, reasoning: false });
+    await session.prompt("two");
+    expect(sentBodies[0]).toMatchObject({
+      think: false,
+      options: { num_ctx: 4096, num_predict: 512 },
+    });
+    expect(sentBodies[1]).not.toHaveProperty("think");
+    expect(sentBodies[1]?.options).toEqual({ num_ctx: 4096 });
+    session.close();
+  });
+
+  test("an answer the daemon stopped for length is recorded as cut, streamed or whole", async () => {
+    const session = await mustOpenSession(
+      makeStubbedProvider({
+        "/api/tags": () => makeTagsResponse(MODEL),
+        "/api/chat": makeStoppedAtWindowResponse("length"),
+      }),
+    );
+    let fired = 0;
+    session.oncontextoverflow = () => (fired += 1);
+    await session.prompt("whole", { maxTokens: 8 });
+    const streamResult = await session.promptStream("streamed", {
+      maxTokens: 8,
+    });
+    if (!streamResult.ok) throw new Error("expected a stream");
+    const reader = streamResult.value.getReader();
+    while (!(await reader.read()).done);
+    const answers = session.history().filter((m) => m.role === "assistant");
+    expect(answers).toEqual([
+      { role: "assistant", content: "one, two", truncated: true },
+      { role: "assistant", content: "one, two", truncated: true },
+    ]);
+    // 32 of 4096: the ceiling stopped it, not the window.
+    expect(fired).toBe(0);
+    session.close();
+  });
+
+  test("the record's cut mark does not go back to the daemon", async () => {
+    const sentBodies: Record<string, unknown>[] = [];
+    const session = await mustOpenSession(
+      makeStubbedProvider({
+        "/api/tags": () => makeTagsResponse(MODEL),
+        "/api/chat": (init) => {
+          sentBodies.push(readSentBody(init));
+          return makeChatResponse("ok")(init);
+        },
+      }),
+      {
+        history: [
+          { role: "user", content: "Count." },
+          { role: "assistant", content: "One, two", truncated: true },
+        ],
+      },
+    );
+    await session.prompt("Go on.");
+    expect(sentBodies[0]?.messages).toEqual([
+      { role: "user", content: "Count." },
+      { role: "assistant", content: "One, two" },
+      { role: "user", content: "Go on." },
+    ]);
+    session.close();
+  });
+
+  test("a model that cannot think refuses reasoning in the contract's words", async () => {
+    const session = await mustOpenSession(
+      makeStubbedProvider({
+        "/api/tags": () => makeTagsResponse(MODEL),
+        "/api/chat": () =>
+          new Response(
+            JSON.stringify({
+              error: `"${MODEL}" does not support thinking`,
+            }),
+            { status: 400 },
+          ),
+      }),
+    );
+    const answerResult = await session.prompt("hi", { reasoning: true });
+    expect(answerResult).toMatchObject({
+      ok: false,
+      error: { kind: "unsupported-config", options: ["reasoning"] },
+    });
+    session.close();
+  });
+
+  test("the contract image reaches the daemon whole", async () => {
+    const sentBodies: Record<string, unknown>[] = [];
+    const session = await openImageSession({
+      "/api/chat": (init) => {
+        sentBodies.push(readSentBody(init));
+        return makeChatResponse("red")(init);
+      },
+    });
+    await session.prompt({ content: "Colour?", images: [CONTRACT_IMAGE] });
+    const [asked] = sentBodies[0]?.messages as { images?: string[] }[];
+    expect(asked?.images).toEqual([CONTRACT_IMAGE.base64]);
+    session.close();
+  });
+});
+
+const EMBED_MODEL = "embed:stub";
+
+/** `/api/embed` made of strings: a vector per input that remembers the input's length. */
+const makeEmbedResponse = (init: RequestInit | undefined): Response => {
+  const input = readSentBody(init).input as string[];
+  return makeJsonResponse({
+    embeddings: input.map((text) => [text.length, 1, 0]),
+  });
+};
+
+const makeStubbedEmbedder = (
+  routes: Record<string, (init: RequestInit | undefined) => Response>,
+  batchSize?: number,
+) =>
+  makeOllamaEmbeddingProvider({
+    model: EMBED_MODEL,
+    host: HOST,
+    fetch: makeDaemon(routes),
+    ...(batchSize === undefined ? {} : { batchSize }),
+  });
+
+describeEmbeddingContract("ollama (stubbed daemon)", (scenario) => {
+  switch (scenario) {
+    case "ready":
+      return makeStubbedEmbedder({
+        "/api/tags": () => makeTagsResponse(EMBED_MODEL),
+        "/api/embed": makeEmbedResponse,
+      });
+    case "unavailable":
+      return makeOllamaEmbeddingProvider({ model: EMBED_MODEL, host: NOWHERE });
+    case "needs-download":
+      return makeStubbedEmbedder({
+        "/api/tags": () => makeTagsResponse("something:else"),
+        "/api/pull": () =>
+          makeNdjsonResponse(
+            { status: "pulling a", digest: "a", total: 10, completed: 5 },
+            { status: "success" },
+          ),
+        "/api/embed": makeEmbedResponse,
+      });
+  }
+});
+
+describe("ollama embeddings", () => {
+  test("a long list goes in batches, and comes back in order", async () => {
+    const sentInputs: string[][] = [];
+    const provider = makeStubbedEmbedder(
+      {
+        "/api/tags": () => makeTagsResponse(EMBED_MODEL),
+        "/api/embed": (init) => {
+          sentInputs.push(readSentBody(init).input as string[]);
+          return makeEmbedResponse(init);
+        },
+      },
+      2,
+    );
+    const access = await provider.access();
+    if (access.kind !== "ready") throw new Error("expected ready");
+    const embedderResult = await access.open();
+    if (!embedderResult.ok) throw new Error("expected an embedder");
+    const vectorsResult = await embedderResult.value.embed([
+      "a",
+      "bb",
+      "ccc",
+      "dddd",
+      "eeeee",
+    ]);
+    if (!vectorsResult.ok) throw new Error(vectorsResult.error.kind);
+    expect(sentInputs).toEqual([["a", "bb"], ["ccc", "dddd"], ["eeeee"]]);
+    expect(vectorsResult.value.map((vector) => vector[0])).toEqual([
+      1, 2, 3, 4, 5,
+    ]);
+  });
+
+  test("the daemon's refusal is the failure", async () => {
+    const provider = makeStubbedEmbedder({
+      "/api/tags": () => makeTagsResponse(EMBED_MODEL),
+      "/api/embed": () =>
+        new Response(
+          JSON.stringify({ error: "this model does not support embeddings" }),
+          { status: 400 },
+        ),
+    });
+    const access = await provider.access();
+    if (access.kind !== "ready") throw new Error("expected ready");
+    const embedderResult = await access.open();
+    if (!embedderResult.ok) throw new Error("expected an embedder");
+    expect(await embedderResult.value.embed(["a"])).toMatchObject({
+      ok: false,
+      error: {
+        kind: "invalid-input",
+        detail: "this model does not support embeddings",
+      },
+    });
   });
 });

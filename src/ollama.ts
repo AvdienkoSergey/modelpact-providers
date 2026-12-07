@@ -2,9 +2,10 @@
  * Ollama on a machine you can reach over HTTP.
  *
  * The daemon keeps nothing between requests: `/api/chat` is handed the whole
- * conversation every time, which is what `request.history` is for. Three
- * endpoints are the whole backend — `/api/tags` says what is downloaded,
- * `/api/pull` downloads, `/api/chat` generates — and everything else the
+ * conversation every time, which is what `request.history` is for. A handful
+ * of endpoints are the whole backend — `/api/tags` says what is downloaded,
+ * `/api/show` what a model can do, `/api/pull` downloads, `/api/chat`
+ * generates, `/api/embed` turns text into vectors — and everything else the
  * contract promises is the lifecycle's, back in `modelpact`.
  *
  * Shapes here were read off a running daemon, not off the docs: a chat stream
@@ -28,13 +29,18 @@ import {
   type Availability,
   type ConnectOptions,
   type ContextUsage,
+  type EmbeddingConnection,
+  type EmbeddingProvider,
   type Fraction,
   type GenerateRequest,
+  type ImageInput,
   type ModelBackend,
   type ModelConnection,
+  type ModelRequest,
   type Result,
   type Tool,
 } from "modelpact/backend";
+import { createEmbeddingProvider } from "modelpact/backend";
 
 export interface OllamaConfig {
   /** The tag as `/api/tags` lists it, such as `granite4:350m`. */
@@ -118,6 +124,16 @@ const failureFromResponse = async (response: Response): Promise<AiFailure> => {
   const text = await response.text().catch(() => "");
   const errorText = asString(asRecord(parseJson(text))?.error);
   const detail = errorText ?? `${response.status} from the daemon`;
+  // `think: true` to a model that cannot is a 400 too, but it is the model
+  // that is missing something, not the request: the same refusal a backend
+  // without the option gives, so the caller's next move is the same.
+  if (/does not support thinking/i.test(detail))
+    return {
+      kind: "unsupported-config",
+      languages: [],
+      options: ["reasoning"],
+      cause: detail,
+    };
   // 400 is the daemon reading the request and refusing it, which is a bug on
   // this side. Everything else is the daemon's own trouble.
   return response.status === 400
@@ -136,7 +152,35 @@ const listModels = async (endpoint: Endpoint): Promise<readonly string[]> => {
   return names.filter((name): name is string => name !== null);
 };
 
-const getAvailability = async (config: OllamaConfig): Promise<Availability> => {
+/**
+ * What the daemon says a downloaded model can do: `completion`, `vision`,
+ * `tools`, `thinking`, `embedding`. Null when it does not say — an older
+ * daemon has no `capabilities` — and then nothing is refused on its account.
+ */
+const readCapabilities = async (
+  endpoint: Endpoint,
+  model: string,
+): Promise<readonly string[] | null> => {
+  try {
+    const response = await postTo(endpoint, "/api/show", { model });
+    if (!response.ok) return null;
+    const listed = asRecord(
+      await response.json().catch(() => null),
+    )?.capabilities;
+    if (!Array.isArray(listed)) return null;
+    return listed.filter((entry): entry is string => typeof entry === "string");
+  } catch {
+    return null;
+  }
+};
+
+const asksForImages = (request: ModelRequest): boolean =>
+  (request.inputs ?? []).some((expectation) => expectation.type === "image");
+
+const getAvailability = async (
+  config: OllamaConfig,
+  request: ModelRequest,
+): Promise<Availability> => {
   const endpoint = toEndpoint(config);
   let downloadedModels: readonly string[];
   try {
@@ -146,9 +190,22 @@ const getAvailability = async (config: OllamaConfig): Promise<Availability> => {
     return { kind: "unavailable", reason: { kind: "unsupported", cause } };
   }
   const isDownloaded = downloadedModels.includes(config.model);
-  return isDownloaded
-    ? { kind: "ready" }
-    : { kind: "needs-download", started: false };
+  if (!isDownloaded) return { kind: "needs-download", started: false };
+  // The backend serves images; whether this model reads them is the model's.
+  // Asked only when images are, so a text session costs one request as before.
+  if (asksForImages(request)) {
+    const capabilities = await readCapabilities(endpoint, config.model);
+    if (capabilities !== null && !capabilities.includes("vision"))
+      return {
+        kind: "unavailable",
+        reason: {
+          kind: "unsupported-config",
+          languages: [],
+          modalities: ["image"],
+        },
+      };
+  }
+  return { kind: "ready" };
 };
 
 /**
@@ -237,7 +294,13 @@ interface OllamaToolCall {
 
 /** What `/api/chat` takes beyond the contract's two roles: the session's instructions, a call the model made, and the answer to it. */
 type ChatMessage =
-  | AiMessage
+  | {
+      readonly role: "user";
+      readonly content: string;
+      /** Base64 alone: the daemon reads the format from the bytes. */
+      readonly images?: readonly string[];
+    }
+  | { readonly role: "assistant"; readonly content: string }
   | { readonly role: "system"; readonly content: string }
   | {
       readonly role: "assistant";
@@ -263,10 +326,47 @@ interface ChatBody {
   readonly model: string;
   readonly messages: readonly ChatMessage[];
   readonly stream: boolean;
-  readonly options: { readonly num_ctx: number };
+  readonly options: {
+    readonly num_ctx: number;
+    /** The answer's ceiling, reasoning included; absent is no ceiling. */
+    readonly num_predict?: number;
+  };
   readonly format?: Record<string, unknown>;
   readonly tools?: readonly OllamaTool[];
+  /** Sent only when the turn said: absent, some models reason every turn and some never do. */
+  readonly think?: boolean;
 }
+
+/**
+ * The contract's message as the daemon takes it: images as bare base64 on the
+ * user turn, and nothing the daemon has no field for — `truncated` stays here.
+ */
+const toChatMessage = (message: AiMessage): ChatMessage => {
+  if (message.role === "assistant")
+    return { role: "assistant", content: message.content };
+  const images = message.images ?? [];
+  return images.length === 0
+    ? { role: "user", content: message.content }
+    : {
+        role: "user",
+        content: message.content,
+        images: images.map((image) => image.base64),
+      };
+};
+
+const toAskedMessage = (
+  input: string,
+  images: readonly ImageInput[] | undefined,
+): ChatMessage =>
+  toChatMessage(
+    images === undefined
+      ? { role: "user", content: input }
+      : { role: "user", content: input, images },
+  );
+
+/** `length` is the daemon saying it stopped for want of tokens: `num_predict`, or the window. */
+const isCut = (finishedLine: Record<string, unknown>): boolean =>
+  asString(finishedLine.done_reason) === "length";
 
 /**
  * One `/api/chat` answer being read. The deltas go out as they arrive; what
@@ -381,6 +481,7 @@ class OllamaModel implements ModelConnection {
     if (answerText === null)
       return err({ kind: "failed", detail: "the chat sent no message" });
     this.#charge(parsedBody);
+    if (isCut(parsedBody)) request.reportTruncated();
     return ok(answerText);
   };
 
@@ -396,8 +497,11 @@ class OllamaModel implements ModelConnection {
   readonly dispose = (): void => undefined;
 
   #toConversation(input: string, request: GenerateRequest): ChatMessage[] {
-    const askedMessage: AiMessage = { role: "user", content: input };
-    const conversation: ChatMessage[] = [...request.history, askedMessage];
+    const askedMessage = toAskedMessage(input, request.images);
+    const conversation: ChatMessage[] = [
+      ...request.history.map(toChatMessage),
+      askedMessage,
+    ];
     return this.#system === undefined
       ? conversation
       : [{ role: "system", content: this.#system }, ...conversation];
@@ -412,7 +516,13 @@ class OllamaModel implements ModelConnection {
       model: this.#model,
       messages,
       stream,
-      options: { num_ctx: this.#contextWindow },
+      options: {
+        num_ctx: this.#contextWindow,
+        ...(request.maxTokens === undefined
+          ? {}
+          : { num_predict: request.maxTokens }),
+      },
+      ...(request.reasoning === undefined ? {} : { think: request.reasoning }),
       ...(request.schema === undefined ? {} : { format: request.schema }),
       ...(this.#tools.length === 0
         ? {}
@@ -442,7 +552,7 @@ class OllamaModel implements ModelConnection {
     request: GenerateRequest,
   ): ReadableStream<string> {
     let conversation = firstConversation;
-    let currentRound = this.#openRound(firstBody);
+    let currentRound = this.#openRound(firstBody, request);
     let roundsTaken = 0;
 
     const advance = async (
@@ -478,7 +588,7 @@ class OllamaModel implements ModelConnection {
             kind: "failed",
             detail: "the chat sent no body",
           });
-        currentRound = this.#openRound(nextBody);
+        currentRound = this.#openRound(nextBody, request);
       }
     };
 
@@ -489,7 +599,10 @@ class OllamaModel implements ModelConnection {
   }
 
   /** Content out, calls and counts kept: the last line carries both `done` and the totals. */
-  #openRound(body: NonNullable<Response["body"]>): OpenRound {
+  #openRound(
+    body: NonNullable<Response["body"]>,
+    request: GenerateRequest,
+  ): OpenRound {
     const contentParts: string[] = [];
     const toolCalls: OllamaToolCall[] = [];
     const readLines = new TransformStream<string, string>({
@@ -499,7 +612,11 @@ class OllamaModel implements ModelConnection {
         const errorText = asString(parsedLine.error);
         if (errorText !== null)
           throw new AiError({ kind: "failed", detail: errorText });
-        if (parsedLine.done === true) this.#charge(parsedLine);
+        if (parsedLine.done === true) {
+          this.#charge(parsedLine);
+          // Any round: a turn cut before its tool calls finished is cut.
+          if (isCut(parsedLine)) request.reportTruncated();
+        }
         const message = asRecord(parsedLine.message);
         toolCalls.push(...readToolCalls(message));
         const delta = asString(message?.content) ?? "";
@@ -576,12 +693,13 @@ class OllamaModel implements ModelConnection {
    * overflow, told rather than counted. Both are read here because which one
    * the daemon does is its build's to decide, not the caller's.
    *
-   * `num_predict` is left unset, so `length` can only be the window; the count
-   * is checked anyway, in case a model file sets one.
+   * `length` is also what `num_predict` ends a turn with, so the count is what
+   * tells the two apart: a turn stopped by `maxTokens` well inside the window
+   * is cut, and reported as cut, but it is not an overflow.
    */
   #hasSpentTheWindow(finishedLine: Record<string, unknown>): boolean {
     if (this.#usedTokens < this.#contextWindow) return false;
-    return asString(finishedLine.done_reason) === "length";
+    return isCut(finishedLine);
   }
 }
 
@@ -612,10 +730,109 @@ const connectOllama = async (
 export function makeOllamaProvider(config: OllamaConfig): AiProvider {
   const backend: ModelBackend = {
     name: "ollama",
-    modalities: ["text"],
+    // The daemon takes images on any model; one that cannot read them is
+    // refused at `access`, by its own `capabilities`.
+    modalities: ["text", "image"],
     tools: true,
-    availability: () => getAvailability(config),
+    options: ["maxTokens", "reasoning"],
+    availability: (request) => getAvailability(config, request),
     connect: (options) => connectOllama(config, options),
   };
   return createProvider(backend);
+}
+
+export interface OllamaEmbeddingConfig {
+  /** An embedding model as `/api/tags` lists it, such as `nomic-embed-text:latest`. */
+  readonly model: string;
+  /** As for `OllamaConfig`. */
+  readonly host?: string;
+  /** As for `OllamaConfig`. */
+  readonly fetch?: typeof globalThis.fetch;
+  /**
+   * Texts per `/api/embed` request. The daemon takes any number, but one
+   * request is one wait with nothing to show for it, and a long list of
+   * chunks is minutes; a call with more texts than this is several requests.
+   */
+  readonly batchSize?: number;
+}
+
+const EMBEDDING_DEFAULTS = { batchSize: 16 };
+
+/** `embeddings` is one array per input, in order; anything else is the daemon's trouble. */
+const readEmbeddings = (body: unknown): (readonly number[])[] | null => {
+  const listed = asRecord(body)?.embeddings;
+  if (!Array.isArray(listed)) return null;
+  const rows: (readonly number[])[] = [];
+  for (const row of listed) {
+    if (!Array.isArray(row)) return null;
+    rows.push(
+      row.filter((value): value is number => typeof value === "number"),
+    );
+  }
+  return rows;
+};
+
+const embedBatches = async (
+  endpoint: Endpoint,
+  config: OllamaEmbeddingConfig,
+  texts: readonly string[],
+  signal: AbortSignal,
+): Promise<Result<readonly (readonly number[])[], AiFailure>> => {
+  const batchSize = Math.max(
+    1,
+    config.batchSize ?? EMBEDDING_DEFAULTS.batchSize,
+  );
+  const rows: (readonly number[])[] = [];
+  for (let start = 0; start < texts.length; start += batchSize) {
+    const batch = texts.slice(start, start + batchSize);
+    const response = await postTo(
+      endpoint,
+      "/api/embed",
+      { model: config.model, input: batch },
+      signal,
+    );
+    if (!response.ok) return err(await failureFromResponse(response));
+    const batchRows = readEmbeddings(await response.json().catch(() => null));
+    if (batchRows === null)
+      return err({ kind: "failed", detail: "the embed sent no embeddings" });
+    rows.push(...batchRows);
+  }
+  return ok(rows);
+};
+
+/**
+ * Ollama's `/api/embed` behind the embedding contract. The way in is the
+ * chat backend's — `/api/tags` for availability, `/api/pull` with progress
+ * for a model that is not there — and the lifecycle in `modelpact` checks
+ * that one vector came back per text.
+ */
+export function makeOllamaEmbeddingProvider(
+  config: OllamaEmbeddingConfig,
+): EmbeddingProvider {
+  return createEmbeddingProvider({
+    name: "ollama",
+    availability: () => getAvailability(config, {}),
+    connect: async (options) => {
+      const endpoint = toEndpoint(config);
+      let downloadedModels: readonly string[];
+      try {
+        downloadedModels = await listModels(endpoint);
+      } catch (cause) {
+        return err({ kind: "unsupported", cause });
+      }
+      if (!downloadedModels.includes(config.model)) {
+        const pullResult = await pullModel(
+          endpoint,
+          config.model,
+          options.reportProgress,
+        );
+        if (!pullResult.ok) return pullResult;
+      }
+      const connection: EmbeddingConnection = {
+        embed: (texts, signal) => embedBatches(endpoint, config, texts, signal),
+        dispose: () => undefined,
+      };
+      return ok(connection);
+    },
+  });
 }
