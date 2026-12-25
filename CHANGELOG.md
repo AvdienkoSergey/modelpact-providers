@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.3.3](https://github.com/AvdienkoSergey/modelpact-providers/compare/v1.3.2...v1.3.3) (2026-12-25)
+
+
+### Build System
+
+* **deps-dev:** bump the dev-dependencies group with 4 updates ([12ba12b](https://github.com/AvdienkoSergey/modelpact-providers/commit/12ba12bdf3fa92c315d5f2d9d2189347441b7201))
+* **deps-dev:** bump the dev-dependencies group with 4 updates ([563ecb8](https://github.com/AvdienkoSergey/modelpact-providers/commit/563ecb878777c46f4e997864808b506b6beccebb))
+
 ## [1.3.2](https://github.com/AvdienkoSergey/modelpact-providers/compare/v1.3.1...v1.3.2) (2026-12-22)
 
 
